@@ -1,0 +1,17 @@
+{
+  "name": "xianyu-super-butler-local",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun scripts/start-portless.ts",
+    "start": "bun run dev",
+    "portless:alias": "PORTLESS_LAN=1 PORTLESS_PORT=1355 PORTLESS_HTTPS=0 portless alias fish 8080 --force",
+    "portless:hosts": "PORTLESS_LAN=1 PORTLESS_PORT=1355 PORTLESS_HTTPS=0 portless hosts sync",
+    "portless:remove": "PORTLESS_LAN=1 PORTLESS_PORT=1355 PORTLESS_HTTPS=0 portless alias --remove fish"
+  },
+  "portless": {
+    "name": "fish",
+    "url": "http://fish.local:1355",
+    "targetPort": 8080
+  }
+}

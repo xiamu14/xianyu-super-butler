@@ -1,0 +1,23 @@
+# Scripts and source files use LF.
+*.sh text eol=lf
+entrypoint.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.conf text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+
+# Windows batch files use CRLF.
+*.bat text eol=crlf
+
+# Binary files.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary
