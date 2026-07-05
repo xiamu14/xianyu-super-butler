@@ -140,6 +140,12 @@ class UserProfileUpdateRequest(BaseModel):
     email: Optional[str] = None
 
 
+class ImHistorySyncRequest(BaseModel):
+    cookie_id: str
+    limit: int = 5
+    headless: bool = False
+
+
 class RegisterRequest(BaseModel):
     username: str
     email: str
@@ -4384,6 +4390,120 @@ def reload_cache(_: None = Depends(require_auth)):
 
 # ==================== 商品管理 API ====================
 
+def _first_item_image(item: Dict[str, Any]) -> str:
+    detail = item.get('item_detail_parsed') or {}
+    if not detail and item.get('item_detail'):
+        try:
+            detail = json.loads(item.get('item_detail') or '{}')
+        except Exception:
+            detail = {}
+
+    images = detail.get('imageInfos') or []
+    if isinstance(images, str):
+        try:
+            images = json.loads(images)
+        except Exception:
+            images = []
+    if images and isinstance(images[0], dict):
+        return str(images[0].get('url') or '').replace('http://', 'https://')
+    pic_info = detail.get('pic_info') or {}
+    if isinstance(pic_info, dict) and pic_info.get('picUrl'):
+        return str(pic_info.get('picUrl') or '').replace('http://', 'https://')
+    return ''
+
+
+def _order_display_amount(order: Dict[str, Any]) -> str:
+    return str(order.get('amount') or '').strip()
+
+
+def _attach_order_item_info(orders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not orders:
+        return orders
+
+    keys = {(str(o.get('cookie_id') or ''), str(o.get('item_id') or '')) for o in orders}
+    item_info_by_key = {}
+    with db_manager.lock:
+        cursor = db_manager.conn.cursor()
+        for cookie_id, item_id in keys:
+            cursor.execute(
+                'SELECT cookie_id, item_id, item_title, item_price, item_detail FROM item_info WHERE cookie_id = ? AND item_id = ?',
+                (cookie_id, item_id),
+            )
+            row = cursor.fetchone()
+            if row:
+                item_info_by_key[(cookie_id, item_id)] = {
+                    'cookie_id': row[0],
+                    'item_id': row[1],
+                    'item_title': row[2],
+                    'item_price': row[3],
+                    'item_detail': row[4],
+                }
+
+    for order in orders:
+        key = (str(order.get('cookie_id') or ''), str(order.get('item_id') or ''))
+        item_info = item_info_by_key.get(key) or {}
+        order['item_title'] = item_info.get('item_title') or order.get('item_title') or ''
+        order['item_price'] = item_info.get('item_price') or order.get('item_price') or ''
+        order['item_image'] = order.get('item_image') or _first_item_image(item_info)
+        order['amount'] = _order_display_amount(order)
+        if order.get('order_status') and not order.get('status'):
+            order['status'] = order.get('order_status')
+        if order.get('status') and not order.get('order_status'):
+            order['order_status'] = order.get('status')
+    return orders
+
+
+def _attach_item_order_info(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not items:
+        return items
+
+    pairs = [(str(i.get('cookie_id') or ''), str(i.get('item_id') or '')) for i in items]
+    with db_manager.lock:
+        cursor = db_manager.conn.cursor()
+        status_by_item = {}
+        amount_by_item = {}
+        for cookie_id, item_id in pairs:
+            cursor.execute(
+                """
+                SELECT order_status, COUNT(*)
+                FROM orders
+                WHERE cookie_id = ? AND item_id = ?
+                GROUP BY order_status
+                """,
+                (cookie_id, item_id),
+            )
+            statuses = {row[0]: row[1] for row in cursor.fetchall()}
+            status_by_item[(cookie_id, item_id)] = (
+                'pending_ship' if statuses.get('pending_ship') else
+                'shipped' if statuses.get('shipped') else
+                'completed' if statuses.get('completed') else
+                ''
+            )
+            cursor.execute(
+                """
+                SELECT amount
+                FROM orders
+                WHERE cookie_id = ? AND item_id = ?
+                  AND order_status IN ('pending_ship', 'shipped', 'completed')
+                  AND amount IS NOT NULL AND amount != '' AND amount != 'N/A'
+                ORDER BY created_at DESC, updated_at DESC
+                LIMIT 1
+                """,
+                (cookie_id, item_id),
+            )
+            row = cursor.fetchone()
+            amount_by_item[(cookie_id, item_id)] = row[0] if row else ''
+
+    for item in items:
+        key = (str(item.get('cookie_id') or ''), str(item.get('item_id') or ''))
+        item['item_image'] = item.get('item_image') or _first_item_image(item)
+        item['order_status'] = status_by_item.get(key, '')
+        item['order_amount'] = amount_by_item.get(key, '')
+        item['display_price'] = item['order_amount'] or item.get('item_price') or ''
+        item['display_price_source'] = 'order' if item['order_amount'] else 'item'
+    return items
+
+
 @app.get("/items")
 def get_all_items(current_user: Dict[str, Any] = Depends(get_current_user)):
     """获取当前用户的所有商品信息"""
@@ -4398,7 +4518,7 @@ def get_all_items(current_user: Dict[str, Any] = Depends(get_current_user)):
             items = db_manager.get_items_by_cookie(cookie_id)
             all_items.extend(items)
 
-        return {"items": all_items}
+        return {"items": _attach_item_order_info(all_items)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"获取商品信息失败: {str(e)}")
 
@@ -4575,7 +4695,7 @@ def get_items_by_cookie(cookie_id: str, current_user: Dict[str, Any] = Depends(g
         if cookie_id not in user_cookies:
             raise HTTPException(status_code=403, detail="无权限访问该Cookie")
 
-        items = db_manager.get_items_by_cookie(cookie_id)
+        items = _attach_item_order_info(db_manager.get_items_by_cookie(cookie_id))
         return {"items": items}
     except HTTPException:
         raise
@@ -4977,13 +5097,30 @@ async def get_all_items_from_account(request: dict, _: None = Depends(require_au
             total_count = result.get('total_count', 0)
             total_pages = result.get('total_pages', 1)
             saved_count = result.get('total_saved', 0)
-            logger.info(f"成功获取账号 {cookie_id} 的 {total_count} 个商品（共{total_pages}页），保存 {saved_count} 个")
+            im_sync = {"orders_upserted": 0}
+            try:
+                from im_history_sync import sync_im_history
+                im_sync = await sync_im_history(
+                    cookie_id,
+                    cookies_str,
+                    limit=10,
+                    headless=False,
+                    upsert_new_orders=False,
+                )
+            except Exception as im_error:
+                logger.warning(f"同步商品后刷新IM订单状态失败: {cookie_id}, {im_error}")
+
+            logger.info(
+                f"成功获取账号 {cookie_id} 的 {total_count} 个商品（共{total_pages}页），保存 {saved_count} 个，"
+                f"刷新订单状态 {im_sync.get('orders_upserted', 0)} 条"
+            )
             return {
                 "success": True,
-                "message": f"成功获取商品，共 {total_count} 件，保存 {saved_count} 件",
+                "message": f"成功获取商品，共 {total_count} 件，保存 {saved_count} 件，刷新订单状态 {im_sync.get('orders_upserted', 0)} 条",
                 "total_count": total_count,
                 "total_pages": total_pages,
-                "saved_count": saved_count
+                "saved_count": saved_count,
+                "order_status_updated": im_sync.get('orders_upserted', 0),
             }
 
     except Exception as e:
@@ -5534,6 +5671,7 @@ def get_valid_orders(
             user_id=user_id,
             include_statuses=valid_statuses
         )
+        orders = _attach_order_item_info(orders)
 
         log_with_user('info', f"查询到 {len(orders)} 个有效订单", current_user)
         return {"orders": orders}
@@ -6065,6 +6203,42 @@ def update_item_multi_quantity_delivery(cookie_id: str, item_id: str, delivery_d
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/api/im/history-sync")
+async def sync_im_history_api(
+    request: ImHistorySyncRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """同步闲鱼网页版最近历史会话，并把待发货候选写入订单表。"""
+    try:
+        from im_history_sync import sync_im_history
+
+        user_cookies = db_manager.get_all_cookies(current_user["user_id"])
+        cookies_str = user_cookies.get(request.cookie_id)
+        if not cookies_str:
+            raise HTTPException(status_code=404, detail="账号不存在或无权访问")
+
+        result = await sync_im_history(
+            cookie_id=request.cookie_id,
+            cookies_str=cookies_str,
+            limit=request.limit,
+            headless=request.headless,
+        )
+        log_with_user(
+            "info",
+            (
+                f"同步IM历史完成: cookie={request.cookie_id}, "
+                f"scanned={result['sessions_scanned']}, orders={result['orders_upserted']}"
+            ),
+            current_user,
+        )
+        return {"success": True, **result}
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_with_user("error", f"同步IM历史失败: {str(e)}", current_user)
+        raise HTTPException(status_code=500, detail=f"同步IM历史失败: {str(e)}")
+
+
 
 
 
@@ -6094,20 +6268,11 @@ def get_user_orders(
 
         # 获取所有订单数据
         all_orders = []
-        # 先获取所有商品的 item_id 到 item_title 的映射
-        item_titles = {}
-        with db_manager.lock:
-            cursor = db_manager.conn.cursor()
-            cursor.execute('SELECT item_id, item_title FROM item_info')
-            for row in cursor.fetchall():
-                item_titles[row[0]] = row[1]
-
         for cid in user_cookies.keys():
             orders = db_manager.get_orders_by_cookie(cid, limit=1000)
             for order in orders:
                 order['cookie_id'] = cid
-                # 添加 item_title 字段
-                order['item_title'] = item_titles.get(order.get('item_id'), '')
+            for order in _attach_order_item_info(orders):
                 # 状态筛选
                 if status and order.get('status') != status:
                     continue
@@ -6245,6 +6410,7 @@ def get_order_detail(order_id: str, current_user: Dict[str, Any] = Depends(get_c
         for cookie_id in user_cookies.keys():
             order = db_manager.get_order_by_id(order_id)
             if order and order.get('cookie_id') == cookie_id:
+                order = _attach_order_item_info([order])[0]
                 log_with_user('info', f"订单详情查询成功: {order_id}", current_user)
                 return {"success": True, "data": order}
 

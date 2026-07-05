@@ -635,7 +635,7 @@ const OrderList: React.FC = () => {
                     </div>
                     <div className="text-sm text-gray-500">商品ID: {selectedOrder.item_id}</div>
                     {selectedOrder.item_price && (
-                      <div className="text-sm text-gray-500 mt-1">标价: ¥{selectedOrder.item_price}</div>
+                      <div className="text-sm text-gray-500 mt-1">标价: {formatAmount(selectedOrder.item_price)}</div>
                     )}
                   </div>
                 </div>

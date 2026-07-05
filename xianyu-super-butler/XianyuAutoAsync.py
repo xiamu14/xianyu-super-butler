@@ -5868,11 +5868,21 @@ class XianyuLive:
                     '--use-mock-keychain'
                 ])
 
-            # 使用无头浏览器
-            browser = await playwright.chromium.launch(
-                headless=True,  # 改回无头模式
-                args=browser_args
-            )
+            launch_options = {
+                "headless": bool(is_docker),
+                "args": browser_args,
+            }
+            if not is_docker:
+                launch_options["channel"] = "chrome"
+            logger.info(f"【{target_cookie_id}】启动扫码Cookie刷新浏览器: channel={launch_options.get('channel', 'chromium')}, headless={launch_options['headless']}")
+            try:
+                browser = await playwright.chromium.launch(**launch_options)
+            except Exception as chrome_e:
+                if is_docker:
+                    raise
+                logger.warning(f"【{target_cookie_id}】启动系统Chrome失败，改用Playwright Chromium: {self._safe_str(chrome_e)}")
+                launch_options.pop("channel", None)
+                browser = await playwright.chromium.launch(**launch_options)
 
             # 创建浏览器上下文
             context_options = {

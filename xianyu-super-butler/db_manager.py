@@ -4012,10 +4012,17 @@ class DBManager:
                     update_parts.append("item_price = CASE WHEN (item_price IS NULL OR item_price = '') THEN ? ELSE item_price END")
                     params.append(item_price)
 
-                # 对于item_detail，只有在现有值为空时才更新
+                # 对于item_detail，只有在现有值为空，或旧详情没有图片而新详情有图片时才更新
                 if item_detail:
-                    update_parts.append("item_detail = CASE WHEN (item_detail IS NULL OR item_detail = '' OR TRIM(item_detail) = '') THEN ? ELSE item_detail END")
-                    params.append(item_detail)
+                    update_parts.append("""
+                        item_detail = CASE
+                            WHEN item_detail IS NULL OR item_detail = '' OR TRIM(item_detail) = '' THEN ?
+                            WHEN item_detail NOT LIKE '%imageInfos%' AND item_detail NOT LIKE '%picUrl%'
+                                 AND (? LIKE '%imageInfos%' OR ? LIKE '%picUrl%') THEN ?
+                            ELSE item_detail
+                        END
+                    """)
+                    params.extend([item_detail, item_detail, item_detail, item_detail])
 
                 if update_parts:
                     update_parts.append("updated_at = CURRENT_TIMESTAMP")
@@ -4630,9 +4637,22 @@ class DBManager:
                     cursor.execute(f'''
                     DELETE FROM item_info
                     WHERE cookie_id = ? AND item_id NOT IN ({placeholders})
+                      AND NOT EXISTS (
+                          SELECT 1 FROM orders
+                          WHERE orders.cookie_id = item_info.cookie_id
+                            AND orders.item_id = item_info.item_id
+                      )
                     ''', [cookie_id, *active_item_ids])
                 else:
-                    cursor.execute('DELETE FROM item_info WHERE cookie_id = ?', (cookie_id,))
+                    cursor.execute('''
+                    DELETE FROM item_info
+                    WHERE cookie_id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM orders
+                          WHERE orders.cookie_id = item_info.cookie_id
+                            AND orders.item_id = item_info.item_id
+                      )
+                    ''', (cookie_id,))
 
                 deleted_count = cursor.rowcount
                 self.conn.commit()
@@ -4871,18 +4891,22 @@ class DBManager:
                         return False
 
                 # 检查订单是否已存在
-                cursor.execute("SELECT order_id FROM orders WHERE order_id = ?", (order_id,))
+                cursor.execute("SELECT order_id, item_id, buyer_id, order_status FROM orders WHERE order_id = ?", (order_id,))
                 existing = cursor.fetchone()
 
                 if existing:
                     # 更新现有订单
                     update_fields = []
                     update_values = []
+                    existing_item_id = existing[1] or ''
+                    existing_status = existing[3] or 'unknown'
 
-                    if item_id is not None:
+                    if item_id is not None and (not existing_item_id or item_id == existing_item_id):
                         update_fields.append("item_id = ?")
                         update_values.append(item_id)
-                    if buyer_id is not None:
+                    elif item_id is not None and item_id != existing_item_id:
+                        logger.warning(f"跳过订单 {order_id} 的商品ID覆盖: {existing_item_id} -> {item_id}")
+                    if buyer_id is not None and buyer_id not in ('', 'unknown', 'unknown_user'):
                         update_fields.append("buyer_id = ?")
                         update_values.append(buyer_id)
                     if spec_name is not None:
@@ -4897,9 +4921,14 @@ class DBManager:
                     if amount is not None:
                         update_fields.append("amount = ?")
                         update_values.append(amount)
-                    if order_status is not None:
-                        update_fields.append("order_status = ?")
-                        update_values.append(order_status)
+                    if order_status is not None and order_status not in ('', 'unknown'):
+                        if existing_status in ('shipped', 'completed') and order_status == 'pending_ship':
+                            logger.warning(f"跳过订单 {order_id} 的状态回退: {existing_status} -> {order_status}")
+                        else:
+                            update_fields.append("order_status = ?")
+                            update_values.append(order_status)
+                    elif order_status is not None:
+                        logger.warning(f"跳过订单 {order_id} 的无效状态覆盖: {existing_status} -> {order_status}")
                     if cookie_id is not None:
                         update_fields.append("cookie_id = ?")
                         update_values.append(cookie_id)
@@ -5759,11 +5788,11 @@ class DBManager:
                 params = []
 
                 if start_date:
-                    where_conditions.append("DATE(created_at) >= ?")
+                    where_conditions.append("DATE(orders.created_at) >= ?")
                     params.append(start_date)
 
                 if end_date:
-                    where_conditions.append("DATE(created_at) <= ?")
+                    where_conditions.append("DATE(orders.created_at) <= ?")
                     params.append(end_date)
 
                 # 关联cookies表以过滤user_id
@@ -5774,22 +5803,33 @@ class DBManager:
                 # 只包含指定状态（小写形式）
                 if include_statuses:
                     placeholders = ','.join(['?' for _ in include_statuses])
-                    where_conditions.append(f"order_status IN ({placeholders})")
+                    where_conditions.append(f"orders.order_status IN ({placeholders})")
                     params.extend(include_statuses)
 
                 where_clause = f"WHERE {' AND '.join(where_conditions)}" if where_conditions else ""
+                amount_expr = """
+                    CAST(REPLACE(REPLACE(
+                        COALESCE(NULLIF(NULLIF(orders.amount, ''), 'N/A'), '0'),
+                        '¥', ''
+                    ), ',', '') AS REAL)
+                """
+                join_item_info = """
+                    LEFT JOIN item_info
+                        ON item_info.cookie_id = orders.cookie_id
+                       AND item_info.item_id = orders.item_id
+                """
 
                 # 1. 总收益统计（估值，实际会扣税等）
                 cursor.execute(f"""
                     SELECT
-                        COUNT(DISTINCT order_id) as total_orders,
-                        SUM(CAST(REPLACE(REPLACE(amount, '¥', ''), ',', '') AS REAL)) as total_amount,
-                        AVG(CAST(REPLACE(REPLACE(amount, '¥', ''), ',', '') AS REAL)) as avg_amount,
-                        COUNT(DISTINCT buyer_id) as unique_buyers,
-                        COUNT(DISTINCT item_id) as unique_items
+                        COUNT(DISTINCT orders.order_id) as total_orders,
+                        SUM({amount_expr}) as total_amount,
+                        AVG({amount_expr}) as avg_amount,
+                        COUNT(DISTINCT orders.buyer_id) as unique_buyers,
+                        COUNT(DISTINCT orders.item_id) as unique_items
                     FROM orders
+                    {join_item_info}
                     {where_clause}
-                    AND amount IS NOT NULL AND amount != '' AND amount != 'N/A'
                 """, params)
 
                 row = cursor.fetchone()
@@ -5804,13 +5844,13 @@ class DBManager:
                 # 2. 按日期统计订单量和收益
                 cursor.execute(f"""
                     SELECT
-                        DATE(created_at) as date,
-                        COUNT(DISTINCT order_id) as order_count,
-                        SUM(CAST(REPLACE(REPLACE(amount, '¥', ''), ',', '') AS REAL)) as daily_amount
+                        DATE(orders.created_at) as date,
+                        COUNT(DISTINCT orders.order_id) as order_count,
+                        SUM({amount_expr}) as daily_amount
                     FROM orders
+                    {join_item_info}
                     {where_clause}
-                    AND amount IS NOT NULL AND amount != '' AND amount != 'N/A'
-                    GROUP BY DATE(created_at)
+                    GROUP BY DATE(orders.created_at)
                     ORDER BY date DESC
                     LIMIT 30
                 """, params)
@@ -5826,13 +5866,13 @@ class DBManager:
                 # 3. 按状态统计订单
                 cursor.execute(f"""
                     SELECT
-                        order_status,
-                        COUNT(DISTINCT order_id) as count,
-                        SUM(CAST(REPLACE(REPLACE(amount, '¥', ''), ',', '') AS REAL)) as amount
+                        orders.order_status,
+                        COUNT(DISTINCT orders.order_id) as count,
+                        SUM({amount_expr}) as amount
                     FROM orders
+                    {join_item_info}
                     {where_clause}
-                    AND amount IS NOT NULL AND amount != '' AND amount != 'N/A'
-                    GROUP BY order_status
+                    GROUP BY orders.order_status
                     ORDER BY count DESC
                 """, params)
 
@@ -5847,14 +5887,14 @@ class DBManager:
                 # 4. 按城市统计地区分布（如果有收货城市数据）
                 cursor.execute(f"""
                     SELECT
-                        receiver_city,
-                        COUNT(DISTINCT order_id) as order_count,
-                        SUM(CAST(REPLACE(REPLACE(amount, '¥', ''), ',', '') AS REAL)) as total_amount
+                        orders.receiver_city,
+                        COUNT(DISTINCT orders.order_id) as order_count,
+                        SUM({amount_expr}) as total_amount
                     FROM orders
+                    {join_item_info}
                     {where_clause}
-                    AND receiver_city IS NOT NULL AND receiver_city != ''
-                    AND amount IS NOT NULL AND amount != '' AND amount != 'N/A'
-                    GROUP BY receiver_city
+                    AND orders.receiver_city IS NOT NULL AND orders.receiver_city != ''
+                    GROUP BY orders.receiver_city
                     ORDER BY order_count DESC
                     LIMIT 50
                 """, params)
@@ -5870,15 +5910,16 @@ class DBManager:
                 # 5. 商品排行（按订单量）
                 cursor.execute(f"""
                     SELECT
-                        item_id,
-                        COUNT(DISTINCT order_id) as order_count,
-                        SUM(CAST(REPLACE(REPLACE(amount, '¥', ''), ',', '') AS REAL)) as total_amount,
-                        AVG(CAST(REPLACE(REPLACE(amount, '¥', ''), ',', '') AS REAL)) as avg_amount
+                        orders.item_id,
+                        MAX(item_info.item_title) as item_title,
+                        COUNT(DISTINCT orders.order_id) as order_count,
+                        SUM({amount_expr}) as total_amount,
+                        AVG({amount_expr}) as avg_amount
                     FROM orders
+                    {join_item_info}
                     {where_clause}
-                    AND item_id IS NOT NULL AND item_id != ''
-                    AND amount IS NOT NULL AND amount != '' AND amount != 'N/A'
-                    GROUP BY item_id
+                    AND orders.item_id IS NOT NULL AND orders.item_id != ''
+                    GROUP BY orders.item_id
                     ORDER BY order_count DESC
                     LIMIT 20
                 """, params)
@@ -5887,9 +5928,10 @@ class DBManager:
                 for row in cursor.fetchall():
                     item_stats.append({
                         'item_id': row[0],
-                        'order_count': row[1],
-                        'total_amount': round(row[2] or 0, 2),
-                        'avg_amount': round(row[3] or 0, 2)
+                        'item_title': row[1],
+                        'order_count': row[2],
+                        'total_amount': round(row[3] or 0, 2),
+                        'avg_amount': round(row[4] or 0, 2)
                     })
 
                 return {
@@ -6002,7 +6044,8 @@ class DBManager:
                         spec_value,
                         quantity,
                         created_at,
-                        receiver_city
+                        receiver_city,
+                        cookie_id
                     FROM orders
                     {where_clause}
                     ORDER BY created_at DESC
@@ -6021,7 +6064,8 @@ class DBManager:
                         'spec_value': row[6],
                         'quantity': row[7],
                         'created_at': row[8],
-                        'receiver_city': row[9]
+                        'receiver_city': row[9],
+                        'cookie_id': row[10]
                     })
 
                 return orders

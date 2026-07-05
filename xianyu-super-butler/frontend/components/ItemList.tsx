@@ -28,6 +28,13 @@ const ItemList: React.FC = () => {
     return value.startsWith('¥') ? value : `¥${value}`;
   };
 
+  const orderStatusLabel = (status?: string) => ({
+    pending_ship: '待发货',
+    shipped: '已发货',
+    completed: '已完成',
+    cancelled: '已关闭',
+  }[status || ''] || '');
+
   useEffect(() => {
     getAccountDetails().then(setAccounts);
     getItems().then(setItems);
@@ -190,8 +197,17 @@ const ItemList: React.FC = () => {
                           </div>
                       )}
                       <div className="absolute top-2 left-2 bg-black/50 backdrop-blur-md text-white text-xs font-bold px-2 py-1 rounded-lg leading-none">
-                          {formatPrice(item.item_price)}
+                          {formatPrice(item.display_price || item.item_price)}
                       </div>
+                      {orderStatusLabel(item.order_status) && (
+                        <div className={`absolute top-2 right-2 backdrop-blur-md text-xs font-bold px-2 py-1 rounded-lg leading-none ${
+                          item.order_status === 'pending_ship'
+                            ? 'bg-amber-100/90 text-amber-800'
+                            : 'bg-emerald-100/90 text-emerald-800'
+                        }`}>
+                          {orderStatusLabel(item.order_status)}
+                        </div>
+                      )}
                   </div>
                   <h3 className="font-bold text-gray-900 line-clamp-2 text-sm mb-2 min-h-10">{item.item_title}</h3>
                   <div className="flex justify-between items-center text-xs text-gray-500 mb-2">

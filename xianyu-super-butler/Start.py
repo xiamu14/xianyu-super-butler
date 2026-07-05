@@ -157,6 +157,10 @@ def _check_and_install_playwright():
     # 检查Playwright浏览器是否存在
     playwright_installed = False
     possible_paths = []
+
+    env_browser_path = os.getenv('PLAYWRIGHT_BROWSERS_PATH')
+    if env_browser_path:
+        possible_paths.append(Path(env_browser_path))
     
     # 如果是打包后的exe，优先检查exe同目录
     if getattr(sys, 'frozen', False):
@@ -208,8 +212,13 @@ def _check_and_install_playwright():
             chromium_dirs = list(path.glob('chromium-*'))
             if chromium_dirs:
                 for chromium_dir in chromium_dirs:
-                    chrome_win = chromium_dir / 'chrome-win'
-                    chrome_exe = chrome_win / 'chrome.exe'
+                    chrome_exe = chromium_dir / 'chrome-win' / 'chrome.exe'
+                    if not chrome_exe.exists():
+                        chrome_exe = chromium_dir / 'chrome-linux' / 'chrome'
+                    if not chrome_exe.exists():
+                        chrome_exe = chromium_dir / 'chrome-mac' / 'Chromium.app' / 'Contents' / 'MacOS' / 'Chromium'
+                    if not chrome_exe.exists():
+                        chrome_exe = chromium_dir / 'chrome-mac-arm64' / 'Google Chrome for Testing.app' / 'Contents' / 'MacOS' / 'Google Chrome for Testing'
                     if chrome_exe.exists():
                         print(f"{_OK} 找到Playwright浏览器: {chrome_exe}")
                         # 设置环境变量

@@ -323,8 +323,15 @@ class QRLoginManager:
 
                     # 轮询二维码状态
                     resp = await self._poll_qrcode_status(session)
+                    try:
+                        poll_data = resp.json()
+                    except Exception:
+                        logger.warning(f"二维码状态接口返回非JSON: {session_id}, status={resp.status_code}, body={resp.text[:500]}")
+                        await asyncio.sleep(0.8)
+                        continue
+                    logger.info(f"二维码状态接口返回: {session_id}, status={resp.status_code}, body={json.dumps(poll_data, ensure_ascii=False)[:1000]}")
                     qrcode_status = (
-                        resp.json()
+                        poll_data
                         .get("content", {})
                         .get("data", {})
                         .get("qrCodeStatus")
@@ -333,7 +340,7 @@ class QRLoginManager:
                     if qrcode_status == "CONFIRMED":
                         # 登录确认
                         if (
-                            resp.json()
+                            poll_data
                             .get("content", {})
                             .get("data", {})
                             .get("iframeRedirect")
@@ -342,7 +349,7 @@ class QRLoginManager:
                             # 账号被风控，需要手机验证
                             session.status = 'verification_required'
                             iframe_url = (
-                                resp.json()
+                                poll_data
                                 .get("content", {})
                                 .get("data", {})
                                 .get("iframeRedirectUrl")

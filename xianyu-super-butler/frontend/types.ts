@@ -137,6 +137,10 @@ export interface Item {
   item_title?: string;
   item_price?: string;
   item_image?: string; // Inferred from common usage, though not explicitly in list model sometimes
+  order_status?: OrderStatus | '';
+  order_amount?: string;
+  display_price?: string;
+  display_price_source?: 'order' | 'item';
   item_category?: string;
   is_multi_spec?: number | boolean;
   created_at?: string;
@@ -179,6 +183,7 @@ export interface OrderAnalytics {
   daily_stats: Array<{ date: string; amount: number }>;
   item_stats?: Array<{
     item_id: string;
+    item_title?: string;
     order_count: number;
     total_amount: number;
     avg_amount: number;

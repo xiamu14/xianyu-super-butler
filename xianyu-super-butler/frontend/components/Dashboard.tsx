@@ -31,6 +31,11 @@ const StatusBadge: React.FC<{ status: OrderStatus }> = ({ status }) => {
   );
 };
 
+const formatAmount = (amount?: string | number | null): string => {
+  const value = amount === undefined || amount === null || String(amount).trim() === '' ? '0' : String(amount).trim();
+  return value.startsWith('¥') ? value : `¥${value}`;
+};
+
 const StatCard: React.FC<{ title: string; value: string | number; icon: React.ElementType; colorClass: string; trend?: string }> = ({ title, value, icon: Icon, colorClass, trend }) => (
   <div className="ios-card p-5 rounded-2xl flex flex-col justify-between hover:translate-y-[-2px] transition-all duration-300 h-full relative overflow-hidden group border-0">
     <div className={`absolute -right-5 -top-5 w-24 h-24 ${colorClass} opacity-10 rounded-full group-hover:scale-110 transition-transform duration-500 blur-xl`}></div>
@@ -326,13 +331,14 @@ const Dashboard: React.FC = () => {
   const itemStats = analytics.item_stats || [];
   const totalOrders = analytics.revenue_stats.total_orders || 0;
   const totalAmount = analytics.revenue_stats.total_amount || 0;
+  const getItemName = (item: { item_id: string; item_title?: string }) => item.item_title || itemNames[item.item_id] || item.item_id;
 
   // 1. 商品销量排行：按订单数量排序
   const productSalesData = itemStats.length > 0 ? itemStats
     .map(item => ({
-      name: (itemNames[item.item_id] || item.item_id).length > 12
-        ? (itemNames[item.item_id] || item.item_id).substring(0, 12) + '...'
-        : (itemNames[item.item_id] || item.item_id),
+      name: getItemName(item).length > 12
+        ? getItemName(item).substring(0, 12) + '...'
+        : getItemName(item),
       sales: item.order_count
     }))
     .sort((a, b) => b.sales - a.sales)
@@ -341,9 +347,9 @@ const Dashboard: React.FC = () => {
   // 2. 商品下单占比：每个商品的订单数占总订单数的百分比
   const sourceDataData = itemStats.length > 0 ? itemStats
     .map(item => ({
-      name: (itemNames[item.item_id] || item.item_id).length > 10
-        ? (itemNames[item.item_id] || item.item_id).substring(0, 10) + '...'
-        : (itemNames[item.item_id] || item.item_id),
+      name: getItemName(item).length > 10
+        ? getItemName(item).substring(0, 10) + '...'
+        : getItemName(item),
       value: item.order_count,
       percentage: totalOrders > 0 ? (item.order_count / totalOrders) * 100 : 0
     }))
@@ -358,9 +364,9 @@ const Dashboard: React.FC = () => {
   const categoryDataData = itemStats.length > 0 ? itemStats
     .filter(item => Number(item.total_amount) > 0)
     .map(item => ({
-      name: (itemNames[item.item_id] || item.item_id).length > 12
-        ? (itemNames[item.item_id] || item.item_id).substring(0, 12) + '...'
-        : (itemNames[item.item_id] || item.item_id),
+      name: getItemName(item).length > 12
+        ? getItemName(item).substring(0, 12) + '...'
+        : getItemName(item),
       value: item.total_amount,
       orderCount: item.order_count,
       percentage: totalAmount > 0
@@ -674,6 +680,7 @@ const Dashboard: React.FC = () => {
             ) : validOrders.filter((order) =>
               order.order_id?.toLowerCase().includes(searchTerm.toLowerCase()) ||
               order.item_id?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+              order.item_title?.toLowerCase().includes(searchTerm.toLowerCase()) ||
               order.buyer_id?.toLowerCase().includes(searchTerm.toLowerCase())
             ).length === 0 ? (
               <div className="flex items-center justify-center py-20 text-gray-400">
@@ -695,6 +702,7 @@ const Dashboard: React.FC = () => {
                     .filter((order) =>
                       order.order_id?.toLowerCase().includes(searchTerm.toLowerCase()) ||
                       order.item_id?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                      order.item_title?.toLowerCase().includes(searchTerm.toLowerCase()) ||
                       order.buyer_id?.toLowerCase().includes(searchTerm.toLowerCase())
                     )
                     .map((order) => (
@@ -702,7 +710,11 @@ const Dashboard: React.FC = () => {
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-3">
                             <div className="w-12 h-12 rounded-xl bg-gray-100 overflow-hidden shadow-sm border border-gray-100 flex-shrink-0">
-                              <PackageCheck className="w-full h-full text-gray-300 p-2" />
+                              {order.item_image ? (
+                                <img src={order.item_image} alt="" className="w-full h-full object-cover" />
+                              ) : (
+                                <PackageCheck className="w-full h-full text-gray-300 p-2" />
+                              )}
                             </div>
                             <div className="min-w-0">
                               <div className="font-bold text-gray-900 text-sm line-clamp-1">
@@ -720,7 +732,7 @@ const Dashboard: React.FC = () => {
                           )}
                         </td>
                         <td className="px-6 py-4 text-base font-extrabold text-gray-900 font-feature-settings-tnum">
-                          ¥{order.amount || '0.00'}
+                          {formatAmount(order.amount)}
                         </td>
                         <td className="px-6 py-4">
                           <StatusBadge status={order.status || order.order_status || 'unknown'} />
