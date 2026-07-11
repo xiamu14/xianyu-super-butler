@@ -3562,11 +3562,10 @@ class DBManager:
                 return []
 
     def get_delivery_rules_by_keyword(self, keyword: str):
-        """根据关键字获取匹配的发货规则"""
+        """根据商品ID精确获取发货规则，keyword 字段历史上保存规则键。"""
         with self.lock:
             try:
                 cursor = self.conn.cursor()
-                # 使用更灵活的匹配方式：既支持商品内容包含关键字，也支持关键字包含在商品内容中
                 cursor.execute('''
                 SELECT dr.id, dr.keyword, dr.card_id, dr.delivery_count, dr.enabled,
                        dr.description, dr.delivery_times,
@@ -3577,14 +3576,9 @@ class DBManager:
                 FROM delivery_rules dr
                 LEFT JOIN cards c ON dr.card_id = c.id
                 WHERE dr.enabled = 1 AND c.enabled = 1
-                AND (? LIKE '%' || dr.keyword || '%' OR dr.keyword LIKE '%' || ? || '%')
-                ORDER BY
-                    CASE
-                        WHEN ? LIKE '%' || dr.keyword || '%' THEN LENGTH(dr.keyword)
-                        ELSE LENGTH(dr.keyword) / 2
-                    END DESC,
-                    dr.id ASC
-                ''', (keyword, keyword, keyword))
+                AND dr.keyword = ?
+                ORDER BY dr.id ASC
+                ''', (keyword,))
 
                 rules = []
                 for row in cursor.fetchall():
@@ -3622,7 +3616,7 @@ class DBManager:
 
                 return rules
             except Exception as e:
-                logger.error(f"根据关键字获取发货规则失败: {e}")
+                logger.error(f"根据商品ID获取发货规则失败: {e}")
                 return []
 
     def get_delivery_rule_by_id(self, rule_id: int, user_id: int = None):
@@ -3739,12 +3733,11 @@ class DBManager:
                 logger.error(f"更新发货次数失败: {e}")
 
     def get_delivery_rules_by_keyword_and_spec(self, keyword: str, spec_name: str = None, spec_value: str = None):
-        """根据关键字和规格信息获取匹配的发货规则（支持多规格）"""
+        """根据商品ID和规格信息精确获取发货规则（支持多规格）。"""
         with self.lock:
             try:
                 cursor = self.conn.cursor()
 
-                # 优先匹配：卡券名称+规格名称+规格值
                 if spec_name and spec_value:
                     cursor.execute('''
                     SELECT dr.id, dr.keyword, dr.card_id, dr.delivery_count, dr.enabled,
@@ -3756,15 +3749,10 @@ class DBManager:
                     FROM delivery_rules dr
                     LEFT JOIN cards c ON dr.card_id = c.id
                     WHERE dr.enabled = 1 AND c.enabled = 1
-                    AND (? LIKE '%' || dr.keyword || '%' OR dr.keyword LIKE '%' || ? || '%')
+                    AND dr.keyword = ?
                     AND c.is_multi_spec = 1 AND c.spec_name = ? AND c.spec_value = ?
-                    ORDER BY
-                        CASE
-                            WHEN ? LIKE '%' || dr.keyword || '%' THEN LENGTH(dr.keyword)
-                            ELSE LENGTH(dr.keyword) / 2
-                        END DESC,
-                        dr.delivery_times ASC
-                    ''', (keyword, keyword, spec_name, spec_value, keyword))
+                    ORDER BY dr.delivery_times ASC
+                    ''', (keyword, spec_name, spec_value))
 
                     rules = []
                     for row in cursor.fetchall():
@@ -3800,10 +3788,9 @@ class DBManager:
                         })
 
                     if rules:
-                        logger.info(f"找到多规格匹配规则: {keyword} - {spec_name}:{spec_value}")
+                        logger.info(f"找到多规格商品ID匹配规则: {keyword} - {spec_name}:{spec_value}")
                         return rules
 
-                # 兜底匹配：仅卡券名称
                 cursor.execute('''
                 SELECT dr.id, dr.keyword, dr.card_id, dr.delivery_count, dr.enabled,
                        dr.description, dr.delivery_times,
@@ -3814,15 +3801,10 @@ class DBManager:
                 FROM delivery_rules dr
                 LEFT JOIN cards c ON dr.card_id = c.id
                 WHERE dr.enabled = 1 AND c.enabled = 1
-                AND (? LIKE '%' || dr.keyword || '%' OR dr.keyword LIKE '%' || ? || '%')
+                AND dr.keyword = ?
                 AND (c.is_multi_spec = 0 OR c.is_multi_spec IS NULL)
-                ORDER BY
-                    CASE
-                        WHEN ? LIKE '%' || dr.keyword || '%' THEN LENGTH(dr.keyword)
-                        ELSE LENGTH(dr.keyword) / 2
-                    END DESC,
-                    dr.delivery_times ASC
-                ''', (keyword, keyword, keyword))
+                ORDER BY dr.delivery_times ASC
+                ''', (keyword,))
 
                 rules = []
                 for row in cursor.fetchall():
@@ -3858,9 +3840,9 @@ class DBManager:
                     })
 
                 if rules:
-                    logger.info(f"找到兜底匹配规则: {keyword}")
+                    logger.info(f"找到普通商品ID匹配规则: {keyword}")
                 else:
-                    logger.info(f"未找到匹配规则: {keyword}")
+                    logger.info(f"未找到商品ID匹配规则: {keyword}")
 
                 return rules
 
@@ -4357,12 +4339,30 @@ class DBManager:
         try:
             with self.lock:
                 cursor = self.conn.cursor()
-                # 只更新item_detail字段，不影响其他字段
-                cursor.execute('''
-                UPDATE item_info SET
-                    item_detail = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE cookie_id = ? AND item_id = ?
-                ''', (item_detail, cookie_id, item_id))
+                cursor.execute(
+                    "SELECT item_detail FROM item_info WHERE cookie_id = ? AND item_id = ?",
+                    (cookie_id, item_id),
+                )
+                row = cursor.fetchone()
+                if not row:
+                    logger.warning(f"未找到要更新的商品: {item_id}")
+                    return False
+
+                existing_detail = row[0] or ""
+                existing_has_image = "imageInfos" in existing_detail or "picUrl" in existing_detail
+                incoming_has_image = "imageInfos" in (item_detail or "") or "picUrl" in (item_detail or "")
+                if existing_has_image and not incoming_has_image:
+                    cursor.execute('''
+                    UPDATE item_info SET
+                        item_description = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE cookie_id = ? AND item_id = ?
+                    ''', (item_detail, cookie_id, item_id))
+                else:
+                    cursor.execute('''
+                    UPDATE item_info SET
+                        item_detail = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE cookie_id = ? AND item_id = ?
+                    ''', (item_detail, cookie_id, item_id))
 
                 if cursor.rowcount > 0:
                     self.conn.commit()
@@ -4628,42 +4628,8 @@ class DBManager:
             return success_count
 
     def delete_items_not_in_sync(self, cookie_id: str, active_item_ids: list) -> int:
-        """删除本次完整同步未返回的商品，不写入手动删除标记。"""
-        try:
-            with self.lock:
-                cursor = self.conn.cursor()
-                if active_item_ids:
-                    placeholders = ','.join('?' for _ in active_item_ids)
-                    cursor.execute(f'''
-                    DELETE FROM item_info
-                    WHERE cookie_id = ? AND item_id NOT IN ({placeholders})
-                      AND NOT EXISTS (
-                          SELECT 1 FROM orders
-                          WHERE orders.cookie_id = item_info.cookie_id
-                            AND orders.item_id = item_info.item_id
-                      )
-                    ''', [cookie_id, *active_item_ids])
-                else:
-                    cursor.execute('''
-                    DELETE FROM item_info
-                    WHERE cookie_id = ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM orders
-                          WHERE orders.cookie_id = item_info.cookie_id
-                            AND orders.item_id = item_info.item_id
-                      )
-                    ''', (cookie_id,))
-
-                deleted_count = cursor.rowcount
-                self.conn.commit()
-                if deleted_count > 0:
-                    logger.info(f"清理同步缺失商品: {cookie_id}, 删除 {deleted_count} 个")
-                return deleted_count
-
-        except Exception as e:
-            logger.error(f"清理同步缺失商品失败: {e}")
-            self.conn.rollback()
-            return 0
+        """保留同步缺失商品；在售列表不包含已卖出商品，不能据此自动删除。"""
+        return 0
 
     # ==================== 用户设置管理方法 ====================
 

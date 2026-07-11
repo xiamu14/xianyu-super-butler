@@ -4065,13 +4065,29 @@ def create_card(card_data: dict, current_user: Dict[str, Any] = Depends(get_curr
             if not card_data.get('spec_name') or not card_data.get('spec_value'):
                 raise HTTPException(status_code=400, detail="多规格卡券必须提供规格名称和规格值")
 
+        card_type = card_data.get('type')
+        legacy_content = card_data.get('content')
+        text_content = card_data.get('text_content')
+        data_content = card_data.get('data_content')
+        image_url = card_data.get('image_url')
+        api_config = card_data.get('api_config')
+        if legacy_content and not any([text_content, data_content, image_url, api_config]):
+            if card_type == 'text':
+                text_content = legacy_content
+            elif card_type == 'data':
+                data_content = legacy_content
+            elif card_type == 'image':
+                image_url = legacy_content
+            elif card_type == 'api':
+                api_config = {"url": legacy_content, "method": "GET", "timeout": 10}
+
         card_id = db_manager.create_card(
             name=card_data.get('name'),
-            card_type=card_data.get('type'),
-            api_config=card_data.get('api_config'),
-            text_content=card_data.get('text_content'),
-            data_content=card_data.get('data_content'),
-            image_url=card_data.get('image_url'),
+            card_type=card_type,
+            api_config=api_config,
+            text_content=text_content,
+            data_content=data_content,
+            image_url=image_url,
             description=card_data.get('description'),
             enabled=card_data.get('enabled', True),
             delay_seconds=card_data.get('delay_seconds', 0),
@@ -4409,11 +4425,40 @@ def _first_item_image(item: Dict[str, Any]) -> str:
     pic_info = detail.get('pic_info') or {}
     if isinstance(pic_info, dict) and pic_info.get('picUrl'):
         return str(pic_info.get('picUrl') or '').replace('http://', 'https://')
+    detail_params = detail.get('detail_params') or {}
+    if isinstance(detail_params, dict):
+        if detail_params.get('picUrl'):
+            return str(detail_params.get('picUrl') or '').replace('http://', 'https://')
+        images = detail_params.get('imageInfos') or []
+        if isinstance(images, str):
+            try:
+                images = json.loads(images)
+            except Exception:
+                images = []
+        if images and isinstance(images[0], dict):
+            return str(images[0].get('url') or '').replace('http://', 'https://')
     return ''
 
 
 def _order_display_amount(order: Dict[str, Any]) -> str:
     return str(order.get('amount') or '').strip()
+
+
+def _item_owner_ids(detail: Any) -> set[str]:
+    if isinstance(detail, dict):
+        detail = json.dumps(detail, ensure_ascii=False)
+    return set(re.findall(r"/i\d+/(\d+)/", str(detail or "")))
+
+
+def _is_local_seller_item(cookie_id: str, item_id: str) -> bool:
+    item = db_manager.get_item_info(str(cookie_id), str(item_id))
+    if not item:
+        return True
+    detail = item.get('item_detail_parsed') or {}
+    if str(detail.get('isSelf') or '').lower() == 'false':
+        return False
+    owner_ids = _item_owner_ids(detail or item.get('item_detail') or '')
+    return not owner_ids or str(cookie_id) in owner_ids
 
 
 def _attach_order_item_info(orders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -4465,43 +4510,78 @@ def _attach_item_order_info(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]
         for cookie_id, item_id in pairs:
             cursor.execute(
                 """
-                SELECT order_status, COUNT(*)
-                FROM orders
-                WHERE cookie_id = ? AND item_id = ?
-                GROUP BY order_status
-                """,
-                (cookie_id, item_id),
-            )
-            statuses = {row[0]: row[1] for row in cursor.fetchall()}
-            status_by_item[(cookie_id, item_id)] = (
-                'pending_ship' if statuses.get('pending_ship') else
-                'shipped' if statuses.get('shipped') else
-                'completed' if statuses.get('completed') else
-                ''
-            )
-            cursor.execute(
-                """
-                SELECT amount
+                SELECT order_status, amount
                 FROM orders
                 WHERE cookie_id = ? AND item_id = ?
                   AND order_status IN ('pending_ship', 'shipped', 'completed')
-                  AND amount IS NOT NULL AND amount != '' AND amount != 'N/A'
-                ORDER BY created_at DESC, updated_at DESC
+                ORDER BY updated_at DESC, created_at DESC
                 LIMIT 1
                 """,
                 (cookie_id, item_id),
             )
             row = cursor.fetchone()
-            amount_by_item[(cookie_id, item_id)] = row[0] if row else ''
+            status_by_item[(cookie_id, item_id)] = row[0] if row else ''
+            amount_by_item[(cookie_id, item_id)] = (
+                row[1] if row and row[1] not in (None, '', 'N/A') else ''
+            )
 
     for item in items:
         key = (str(item.get('cookie_id') or ''), str(item.get('item_id') or ''))
+        item_detail = item.get('item_detail_parsed') or {}
         item['item_image'] = item.get('item_image') or _first_item_image(item)
-        item['order_status'] = status_by_item.get(key, '')
+        item['order_status'] = status_by_item.get(key, '') or item_detail.get('order_status', '')
         item['order_amount'] = amount_by_item.get(key, '')
         item['display_price'] = item['order_amount'] or item.get('item_price') or ''
         item['display_price_source'] = 'order' if item['order_amount'] else 'item'
     return items
+
+
+async def _pull_orders_for_cookie(cookie_id: str, cookie_value: str, max_pages: int = 3) -> Dict[str, int]:
+    from utils.order_list_fetcher import fetch_seller_order_ids
+    from utils.order_fetcher_optimized import process_orders_batch
+
+    status_mapping = {
+        '1': 'processing', '2': 'pending_ship', '3': 'shipped', '4': 'completed',
+        '5': 'refunding', '6': 'cancelled', '7': 'refunding', '8': 'cancelled',
+        '9': 'refunding', '10': 'cancelled', '11': 'completed', '12': 'cancelled'
+    }
+    discovery = await fetch_seller_order_ids(cookie_value, max_pages=max_pages)
+    order_ids = discovery['order_ids']
+    if not order_ids:
+        return {"discovered": 0, "imported": 0, "failed": 0}
+
+    details = await process_orders_batch(
+        order_ids, cookie_id, cookie_value, max_concurrent=3, timeout=30,
+        headless=True, use_pool=True, force_refresh=True
+    )
+    imported = 0
+    failed = 0
+    for order_id, detail in zip(order_ids, details):
+        if not detail or detail.get('error'):
+            failed += 1
+            continue
+        if detail.get('item_id') and not _is_local_seller_item(cookie_id, detail.get('item_id')):
+            logger.warning(f"跳过非本账号卖出订单: cookie_id={cookie_id}, order_id={order_id}, item_id={detail.get('item_id')}")
+            continue
+        raw_status = str(detail.get('order_status', 'unknown'))
+        saved = db_manager.insert_or_update_order(
+            order_id=order_id,
+            item_id=detail.get('item_id') or None,
+            buyer_id=detail.get('buyer_id') or None,
+            spec_name=detail.get('spec_name') or None,
+            spec_value=detail.get('spec_value') or None,
+            quantity=detail.get('quantity') or None,
+            amount=detail.get('amount') or None,
+            order_status=status_mapping.get(raw_status, raw_status),
+            cookie_id=cookie_id,
+            created_at=detail.get('order_time') or None,
+            receiver_name=detail.get('receiver_name') or None,
+            receiver_phone=detail.get('receiver_phone') or None,
+            receiver_address=detail.get('receiver_address') or None,
+        )
+        imported += int(bool(saved))
+        failed += int(not saved)
+    return {"discovered": len(order_ids), "imported": imported, "failed": failed}
 
 
 @app.get("/items")
@@ -5098,6 +5178,7 @@ async def get_all_items_from_account(request: dict, _: None = Depends(require_au
             total_pages = result.get('total_pages', 1)
             saved_count = result.get('total_saved', 0)
             im_sync = {"orders_upserted": 0}
+            order_pull = {"discovered": 0, "imported": 0, "failed": 0}
             try:
                 from im_history_sync import sync_im_history
                 im_sync = await sync_im_history(
@@ -5105,22 +5186,26 @@ async def get_all_items_from_account(request: dict, _: None = Depends(require_au
                     cookies_str,
                     limit=10,
                     headless=False,
-                    upsert_new_orders=False,
                 )
             except Exception as im_error:
                 logger.warning(f"同步商品后刷新IM订单状态失败: {cookie_id}, {im_error}")
+            try:
+                order_pull = await _pull_orders_for_cookie(cookie_id, cookies_str, max_pages=3)
+            except Exception as order_error:
+                logger.warning(f"同步商品后拉取订单失败: {cookie_id}, {order_error}")
 
             logger.info(
                 f"成功获取账号 {cookie_id} 的 {total_count} 个商品（共{total_pages}页），保存 {saved_count} 个，"
-                f"刷新订单状态 {im_sync.get('orders_upserted', 0)} 条"
+                f"刷新订单状态 {im_sync.get('orders_upserted', 0)} 条，拉取订单 {order_pull.get('imported', 0)} 条"
             )
             return {
                 "success": True,
-                "message": f"成功获取商品，共 {total_count} 件，保存 {saved_count} 件，刷新订单状态 {im_sync.get('orders_upserted', 0)} 条",
+                "message": f"成功获取商品，共 {total_count} 件，保存 {saved_count} 件，刷新订单状态 {im_sync.get('orders_upserted', 0)} 条，拉取订单 {order_pull.get('imported', 0)} 条",
                 "total_count": total_count,
                 "total_pages": total_pages,
                 "saved_count": saved_count,
                 "order_status_updated": im_sync.get('orders_upserted', 0),
+                "orders_imported": order_pull.get('imported', 0),
             }
 
     except Exception as e:
@@ -6311,8 +6396,7 @@ async def pull_orders_from_xianyu(
 ):
     """从闲鱼卖家订单页发现订单，并强制拉取详情后写入本地数据库。"""
     from db_manager import db_manager
-    from utils.order_list_fetcher import fetch_seller_order_ids, OrderListSessionExpired
-    from utils.order_fetcher_optimized import process_orders_batch
+    from utils.order_list_fetcher import OrderListSessionExpired
 
     user_cookies = db_manager.get_all_cookies(current_user['user_id'])
     if cookie_id:
@@ -6322,11 +6406,6 @@ async def pull_orders_from_xianyu(
 
     summary = {"accounts": 0, "discovered": 0, "imported": 0, "failed": 0}
     account_results = []
-    status_mapping = {
-        '1': 'processing', '2': 'pending_ship', '3': 'shipped', '4': 'completed',
-        '5': 'refunding', '6': 'cancelled', '7': 'refunding', '8': 'cancelled',
-        '9': 'refunding', '10': 'cancelled', '11': 'completed', '12': 'cancelled'
-    }
 
     for cid, cookie_value in user_cookies.items():
         runtime = db_manager.get_cookie_runtime_status(cid)
@@ -6339,47 +6418,13 @@ async def pull_orders_from_xianyu(
             continue
         summary['accounts'] += 1
         try:
-            discovery = await fetch_seller_order_ids(cookie_value, max_pages=max_pages)
-            order_ids = discovery['order_ids']
-            summary['discovered'] += len(order_ids)
-            if not order_ids:
-                account_results.append({"cookie_id": cid, "success": True, "discovered": 0, "imported": 0})
-                continue
-
-            details = await process_orders_batch(
-                order_ids, cid, cookie_value, max_concurrent=3, timeout=30,
-                headless=True, use_pool=True, force_refresh=True
-            )
-            imported = 0
-            failed = 0
-            for order_id, detail in zip(order_ids, details):
-                if not detail or detail.get('error'):
-                    failed += 1
-                    continue
-                raw_status = str(detail.get('order_status', 'unknown'))
-                order_status = status_mapping.get(raw_status, raw_status)
-                saved = db_manager.insert_or_update_order(
-                    order_id=order_id,
-                    item_id=detail.get('item_id') or None,
-                    buyer_id=detail.get('buyer_id') or None,
-                    spec_name=detail.get('spec_name') or None,
-                    spec_value=detail.get('spec_value') or None,
-                    quantity=detail.get('quantity') or None,
-                    amount=detail.get('amount') or None,
-                    order_status=order_status,
-                    cookie_id=cid,
-                    created_at=detail.get('order_time') or None,
-                    receiver_name=detail.get('receiver_name') or None,
-                    receiver_phone=detail.get('receiver_phone') or None,
-                    receiver_address=detail.get('receiver_address') or None,
-                )
-                imported += int(bool(saved))
-                failed += int(not saved)
-            summary['imported'] += imported
-            summary['failed'] += failed
+            result = await _pull_orders_for_cookie(cid, cookie_value, max_pages=max_pages)
+            summary['discovered'] += result['discovered']
+            summary['imported'] += result['imported']
+            summary['failed'] += result['failed']
             account_results.append({
-                "cookie_id": cid, "success": failed == 0,
-                "discovered": len(order_ids), "imported": imported, "failed": failed
+                "cookie_id": cid, "success": result['failed'] == 0,
+                **result
             })
         except OrderListSessionExpired as exc:
             db_manager.save_cookie_runtime_status(

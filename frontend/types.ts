@@ -150,7 +150,7 @@ export interface Item {
 export interface ShippingRule {
   id: string;
   name: string;
-  item_keyword: string; // Matches item title
+  item_keyword: string; // 商品ID，后端历史字段名仍叫 keyword
   card_group_id: number; // ID from Card list
   card_group_name?: string; // UI helper
   priority: number;

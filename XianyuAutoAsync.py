@@ -4582,67 +4582,12 @@ class XianyuLive:
 
             logger.info(f"开始自动发货检查: 商品ID={item_id}")
 
-            # 获取商品详细信息
-            item_info = None
-            search_text = item_title  # 默认使用传入的标题
+            if not item_id or item_id == "未知商品":
+                logger.warning("缺少明确商品ID，跳过自动发货")
+                return None
 
-            if item_id and item_id != "未知商品":
-                # 直接从数据库获取商品信息（发货时不再调用API）
-                try:
-                    logger.info(f"从数据库获取商品信息: {item_id}")
-                    db_item_info = db_manager.get_item_info(self.cookie_id, item_id)
-                    if db_item_info:
-                        # 拼接商品标题和详情作为搜索文本
-                        item_title_db = db_item_info.get('item_title', '') or ''
-                        item_detail_db = db_item_info.get('item_detail', '') or ''
-
-                        # 如果数据库中没有详情，尝试自动获取
-                        if not item_detail_db.strip():
-                            from config import config
-                            auto_fetch_config = config.get('ITEM_DETAIL', {}).get('auto_fetch', {})
-
-                            if auto_fetch_config.get('enabled', True):
-                                logger.info(f"数据库中商品详情为空，尝试自动获取: {item_id}")
-                                try:
-                                    fetched_detail = await self.fetch_item_detail_from_api(item_id)
-                                    if fetched_detail:
-                                        # 保存获取到的详情
-                                        await self.save_item_detail_only(item_id, fetched_detail)
-                                        item_detail_db = fetched_detail
-                                        logger.info(f"成功获取并保存商品详情: {item_id}")
-                                    else:
-                                        logger.warning(f"未能获取到商品详情: {item_id}")
-                                except Exception as api_e:
-                                    logger.warning(f"获取商品详情失败: {item_id}, 错误: {self._safe_str(api_e)}")
-                            else:
-                                logger.warning(f"自动获取商品详情功能已禁用，跳过: {item_id}")
-
-                        # 组合搜索文本：商品标题 + 商品详情
-                        search_parts = []
-                        if item_title_db.strip():
-                            search_parts.append(item_title_db.strip())
-                        if item_detail_db.strip():
-                            search_parts.append(item_detail_db.strip())
-
-                        if search_parts:
-                            search_text = ' '.join(search_parts)
-                            logger.info(f"使用数据库商品标题+详情作为搜索文本: 标题='{item_title_db}', 详情长度={len(item_detail_db)}")
-                            logger.warning(f"完整搜索文本: {search_text[:200]}...")
-                        else:
-                            logger.warning(f"数据库中商品标题和详情都为空: {item_id}")
-                            search_text = item_title or item_id
-                    else:
-                        logger.warning(f"数据库中未找到商品信息: {item_id}")
-                        search_text = item_title or item_id
-
-                except Exception as db_e:
-                    logger.warning(f"从数据库获取商品信息失败: {self._safe_str(db_e)}")
-                    search_text = item_title or item_id
-
-            if not search_text:
-                search_text = item_id or "未知商品"
-
-            logger.info(f"使用搜索文本匹配发货规则: {search_text[:100]}...")
+            rule_key = item_id
+            logger.info(f"使用商品ID精确匹配发货规则: {rule_key}")
 
             # 检查商品是否为多规格商品
             is_multi_spec = db_manager.get_item_multi_spec_status(self.cookie_id, item_id)
@@ -4676,8 +4621,8 @@ class XianyuLive:
             if is_multi_spec:
                 # 多规格商品：只匹配多规格发货规则
                 if spec_name and spec_value:
-                    logger.info(f"多规格商品，尝试匹配多规格发货规则: {search_text[:50]}... [{spec_name}:{spec_value}]")
-                    delivery_rules = db_manager.get_delivery_rules_by_keyword_and_spec(search_text, spec_name, spec_value)
+                    logger.info(f"多规格商品，尝试按商品ID匹配发货规则: {rule_key} [{spec_name}:{spec_value}]")
+                    delivery_rules = db_manager.get_delivery_rules_by_keyword_and_spec(rule_key, spec_name, spec_value)
                     # 过滤只保留多规格卡券
                     delivery_rules = [r for r in delivery_rules if r.get('is_multi_spec')]
                     
@@ -4691,8 +4636,8 @@ class XianyuLive:
                     return None
             else:
                 # 非多规格商品：只匹配非多规格发货规则
-                logger.info(f"非多规格商品，尝试匹配普通发货规则: {search_text[:50]}...")
-                delivery_rules = db_manager.get_delivery_rules_by_keyword(search_text)
+                logger.info(f"非多规格商品，尝试按商品ID匹配普通发货规则: {rule_key}")
+                delivery_rules = db_manager.get_delivery_rules_by_keyword(rule_key)
                 # 过滤只保留非多规格卡券
                 delivery_rules = [r for r in delivery_rules if not r.get('is_multi_spec')]
                 
@@ -4709,7 +4654,7 @@ class XianyuLive:
                 return None
 
             if not delivery_rules:
-                logger.warning(f"未找到匹配的发货规则: {search_text[:50]}...")
+                logger.warning(f"未找到商品ID匹配的发货规则: {rule_key}")
                 return None
 
             # 使用唯一匹配的规则
@@ -4729,7 +4674,7 @@ class XianyuLive:
 
             # 如果有商品标题，则保存商品信息
             if item_title_for_save:
-                await self.save_item_info_to_db(item_id, search_text, item_title_for_save)
+                await self.save_item_info_to_db(item_id, item_title_for_save, item_title_for_save)
             else:
                 logger.warning(f"跳过保存商品信息：缺少商品标题 - {item_id}")
 

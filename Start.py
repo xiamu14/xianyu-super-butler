@@ -312,8 +312,9 @@ def _check_and_install_playwright():
     
     # 如果没找到，尝试安装
     if not playwright_installed:
-        print(f"{_WARN} 未找到Playwright浏览器，正在自动安装...")
-        print("   这可能需要几分钟时间，请耐心等待...")
+        print(f"{_WARN} 未找到Playwright浏览器，跳过自动安装")
+        print("   需要浏览器功能时，请手动运行: playwright install chromium")
+        return False
         
         try:
             # 方法1: 尝试使用playwright的Python API安装（推荐，适用于打包后的exe）

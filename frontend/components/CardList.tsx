@@ -127,7 +127,27 @@ const CardList: React.FC = () => {
 
   const handleAddCard = async () => {
     try {
-      await createCard(addForm);
+      const createData: Partial<Card> = {
+        name: addForm.name.trim(),
+        type: addForm.type,
+        description: addForm.description.trim(),
+        enabled: addForm.enabled,
+        delay_seconds: addForm.delay_seconds || 0
+      };
+
+      if (addForm.type === 'text') {
+        createData.text_content = addForm.content.trim();
+      } else if (addForm.type === 'image') {
+        createData.image_url = addForm.content.trim();
+      } else if (addForm.type === 'api') {
+        createData.api_config = {
+          url: addForm.content.trim(),
+          method: 'GET',
+          timeout: 10
+        };
+      }
+
+      await createCard(createData);
       setShowAddModal(false);
       setAddForm({
         name: '',
@@ -176,8 +196,7 @@ const CardList: React.FC = () => {
               <tr className="bg-white text-gray-400 text-xs font-bold uppercase tracking-wider border-b border-gray-50">
                 <th className="px-8 py-5 w-[15%]">卡密名称</th>
                 <th className="px-6 py-5 w-[12%]">类型</th>
-                <th className="px-6 py-5 w-[25%]">内容/库存</th>
-                <th className="px-6 py-5 w-[20%]">描述</th>
+                <th className="px-6 py-5 w-[45%]">内容/库存</th>
                 <th className="px-6 py-5 w-[10%]">状态</th>
                 <th className="px-6 py-5 w-[10%] text-right">操作</th>
               </tr>
@@ -224,14 +243,6 @@ const CardList: React.FC = () => {
                     <td className="px-6 py-5">
                       <span className="text-sm text-gray-600 font-mono block truncate" title={stockInfo}>
                         {stockInfo}
-                      </span>
-                    </td>
-                    <td className="px-6 py-5">
-                      <span
-                        className="text-sm text-gray-500 block max-w-[200px] truncate"
-                        title={card.description || '-'}
-                      >
-                        {card.description || '-'}
                       </span>
                     </td>
                     <td className="px-6 py-5">
@@ -384,7 +395,6 @@ const CardList: React.FC = () => {
                 {/* 固定文字配置 */}
                 {editForm.type === 'text' && (
                   <div className="border border-gray-200 rounded-xl p-4 bg-gray-50">
-                    <h3 className="font-bold text-gray-900 mb-3">固定文字配置</h3>
                     <div>
                       <label className="block text-sm font-bold text-gray-700 mb-2">文字内容</label>
                       <textarea

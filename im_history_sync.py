@@ -11,7 +11,8 @@ from db_manager import db_manager
 
 IM_URL = "https://www.goofish.com/im?spm=a21ybx.personal.sidebar.2.18466ac2JVufgC"
 AUTO_DELIVERY_TEXT = "我已付款，等待你发货"
-SHIPPED_MARKERS = ("等待买家收货", "已发货", "宝贝已发出", "确认收货")
+COMPLETED_MARKERS = ("确认收货", "交易成功", "交易完成", "已签收")
+SHIPPED_MARKERS = ("等待买家收货", "已发货", "宝贝已发出", *COMPLETED_MARKERS)
 
 
 def _cookies_for_browser(cookies_str: str) -> List[Dict[str, str]]:
@@ -59,7 +60,16 @@ def _item_pre_info(raw: Any) -> Dict[str, str]:
         "item_title": str(raw.get("title") or ""),
         "item_price": str(raw.get("soldPrice") or ""),
         "item_detail": json.dumps(raw, ensure_ascii=False) if raw else "",
+        "is_self": str(raw.get("isSelf") or "").lower(),
     }
+
+
+def _is_own_item(cookie_id: str, order: Dict[str, str]) -> bool:
+    if order.get("is_self") == "false":
+        return False
+    detail = order.get("item_detail") or ""
+    owner_ids = set(re.findall(r"/i\d+/(\d+)/", detail))
+    return not owner_ids or str(cookie_id) in owner_ids
 
 
 def _is_pending_delivery(row_text: str, transcript: str, order: Dict[str, str]) -> bool:
@@ -76,6 +86,15 @@ def _is_pending_delivery(row_text: str, transcript: str, order: Dict[str, str]) 
 def _is_shipped(row_text: str, transcript: str, order: Dict[str, str]) -> bool:
     status_text = f"{row_text}\n{transcript}\n{order.get('status_name', '')}"
     return any(marker in status_text for marker in SHIPPED_MARKERS)
+
+
+def _is_completed(row_text: str, transcript: str, order: Dict[str, str]) -> bool:
+    status_text = f"{row_text}\n{transcript}\n{order.get('status_name', '')}"
+    return any(marker in status_text for marker in COMPLETED_MARKERS)
+
+
+def _is_seller_side(cookie_id: str, chat_id: str) -> bool:
+    return bool(chat_id and chat_id != cookie_id)
 
 
 def _amount_from_transcript(transcript: str) -> str:
@@ -223,12 +242,15 @@ async def sync_im_history(
             order = _order_from_headinfo(headinfo)
             pending = _is_pending_delivery(row_text, transcript, order)
             shipped = _is_shipped(row_text, transcript, order)
+            completed = _is_completed(row_text, transcript, order)
             amount = _amount_from_transcript(transcript)
 
             if chat_id and _save_history_snapshot(cookie_id, chat_id, buyer_id, order["item_id"], transcript):
                 snapshots_saved += 1
 
-            if order["item_id"] and order.get("item_title"):
+            own_item = _is_own_item(cookie_id, order)
+
+            if own_item and order["item_id"] and order.get("item_title"):
                 db_manager.save_item_basic_info(
                     cookie_id,
                     order["item_id"],
@@ -245,10 +267,12 @@ async def sync_im_history(
                 **order,
                 "pending_delivery": pending,
                 "shipped": shipped,
+                "completed": completed,
             }
             candidates.append(candidate)
 
-            should_save_order = pending or shipped
+            seller_side = own_item and _is_seller_side(cookie_id, chat_id)
+            should_save_order = seller_side and (pending or shipped)
             if should_save_order and not upsert_new_orders:
                 should_save_order = db_manager.get_order_by_id(order["order_id"]) is not None
 
@@ -258,7 +282,7 @@ async def sync_im_history(
                     item_id=order["item_id"],
                     buyer_id=buyer_id,
                     amount=amount or None,
-                    order_status="shipped" if shipped else "pending_ship",
+                    order_status="completed" if completed else "shipped" if shipped else "pending_ship",
                     cookie_id=cookie_id,
                     chat_id=chat_id,
                 ):
@@ -281,3 +305,8 @@ if __name__ == "__main__":
     assert _order_from_headinfo({"data": {"commonData": {"orderId": "1", "itemId": "2", "utArgs": {"orderStatus": "2"}}}})["order_status"] == "pending_ship"
     assert _item_pre_info('{"title":"小度音箱","soldPrice":"25"}')["item_title"] == "小度音箱"
     assert not _is_pending_delivery("wt童\n等待买家收货\n[你已发货]", AUTO_DELIVERY_TEXT, {"order_status": "unknown", "status_name": "宝贝已发出，买家还没确认收货"})
+    assert not _is_seller_side("524720757", "524720757")
+    assert _is_seller_side("524720757", "63125191484")
+    assert not _is_own_item("524720757", _item_pre_info('{"title":"买入商品","isSelf":"false"}'))
+    assert not _is_own_item("524720757", _item_pre_info('{"title":"买入商品","imageInfos":"[{\\"url\\":\\"http://img.alicdn.com/bao/uploaded/i3/2212084365738/a.jpg\\"}]"}'))
+    assert _is_own_item("524720757", _item_pre_info('{"title":"卖出商品","imageInfos":"[{\\"url\\":\\"http://img.alicdn.com/bao/uploaded/i3/524720757/a.jpg\\"}]"}'))

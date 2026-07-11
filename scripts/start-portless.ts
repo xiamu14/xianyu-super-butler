@@ -2,13 +2,11 @@ const PORTLESS_NAME = "fish";
 const PORTLESS_PROXY_PORT = "1355";
 const APP_HOST = process.env.API_HOST || "127.0.0.1";
 const APP_PORT = process.env.API_PORT || "8080";
-const PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH || `${process.cwd()}/.playwright-browsers`;
 
 const env = {
   ...process.env,
   API_HOST: APP_HOST,
   API_PORT: APP_PORT,
-  PLAYWRIGHT_BROWSERS_PATH,
   PORTLESS_LAN: "1",
   PORTLESS_PORT: PORTLESS_PROXY_PORT,
   PORTLESS_HTTPS: "0",
