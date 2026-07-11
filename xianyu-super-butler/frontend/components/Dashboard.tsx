@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AdminStats, OrderAnalytics, Order, OrderStatus, Item } from '../types';
 import { getAdminStats, getOrderAnalytics, getValidOrders, getItems } from '../services/api';
 import { TrendingUp, Users, ShoppingCart, AlertCircle, DollarSign, Activity, Package, ArrowUpRight, Calendar, X, BarChart3, PackageCheck, ExternalLink, Eye, Edit } from 'lucide-react';
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, Legend } from 'recharts';
+import { XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell, Legend } from 'recharts';
 
 // 状态徽章组件
 const StatusBadge: React.FC<{ status: OrderStatus }> = ({ status }) => {
@@ -74,7 +74,7 @@ const Dashboard: React.FC = () => {
   const [itemNames, setItemNames] = useState<Record<string, string>>({});
 
   // 颜色配置
-  const COLORS = ['#FFE815', '#3B82F6', '#10B981', '#F59E0B', '#8B5CF6'];
+  const COLORS = ['#8884d8', '#83a6ed', '#8dd1e1', '#82ca9d', '#a4de6c', '#d0ed57', '#ffc658'];
 
   const renderPieLabel = ({ name, percent, x, y }: any) => (
     <text
@@ -320,13 +320,6 @@ const Dashboard: React.FC = () => {
 
   if (!stats || !analytics) return <div className="p-8 flex justify-center text-gray-400"><Activity className="w-8 h-8 animate-spin text-[#FFE815]" /></div>;
 
-  const chartData = analytics.daily_stats?.map(d => ({
-      name: d.date.slice(5), // MM-DD
-      amount: d.amount,
-      orders: d.order_count,
-      avgAmount: d.order_count > 0 ? (d.amount / d.order_count).toFixed(2) : 0
-  })) || [];
-
   // 计算图表数据（在渲染时直接计算）
   const itemStats = analytics.item_stats || [];
   const totalOrders = analytics.revenue_stats.total_orders || 0;
@@ -472,99 +465,6 @@ const Dashboard: React.FC = () => {
           icon={Package}
           colorClass="bg-purple-500"
         />
-      </div>
-
-      {/* Main Chart Section */}
-      <div className="ios-card p-6 rounded-2xl">
-        <div className="mb-6">
-          <h3 className="text-xl font-bold text-gray-900">营收趋势分析</h3>
-          <p className="text-sm text-gray-400 mt-1">最近7天的销售额走势</p>
-        </div>
-        <div className="h-[300px] w-full">
-          {chartData.length === 0 || analytics.revenue_stats.total_amount === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-gray-400">
-              <ShoppingCart className="w-16 h-16 mb-4 opacity-20" />
-              <p className="text-lg font-medium">暂无营收数据</p>
-              <p className="text-sm mt-2">所选时间范围内暂无订单记录</p>
-            </div>
-          ) : chartData.length <= 2 ? (
-            // 数据点少于等于2个时使用美化柱状图
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 30, right: 20, left: -20, bottom: 30 }} barCategoryGap={30}>
-                <XAxis
-                  dataKey="name"
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{fill: '#374151', fontSize: 14, fontWeight: 600}}
-                  dy={10}
-                />
-                <YAxis
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{fill: '#9CA3AF', fontSize: 13, fontWeight: 500}}
-                  tickFormatter={(value) => `¥${value}`}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#1F2937',
-                    borderRadius: '16px',
-                    border: 'none',
-                    boxShadow: '0 20px 40px rgba(0, 0, 0, 0.3)',
-                    padding: '12px 16px'
-                  }}
-                  itemStyle={{ color: '#FFE815', fontWeight: 600 }}
-                  formatter={(value) => {
-                    const num = Number(value);
-                    return `营收: ¥${num.toFixed(2)}`;
-                  }}
-                />
-                <Bar
-                  dataKey="amount"
-                  fill="#FFE815"
-                  radius={[12, 12, 0, 0]}
-                  stroke="#000000"
-                  strokeWidth={0}
-                >
-                  {chartData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={['#FFE815', '#FCD34D', '#FBBF24'][index % 3]} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          ) : (
-            // 数据点多于2个时使用折线图
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorAmount" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#FFE815" stopOpacity={0.5}/>
-                    <stop offset="95%" stopColor="#FFE815" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
-                <XAxis
-                  dataKey="name"
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{fill: '#9CA3AF', fontSize: 13, fontWeight: 500}}
-                  dy={15}
-                />
-                <YAxis
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{fill: '#9CA3AF', fontSize: 13, fontWeight: 500}}
-                />
-                <CartesianGrid vertical={false} stroke="#F3F4F6" strokeDasharray="3 3" />
-                <Tooltip
-                  contentStyle={{ background: '#1A1A1A', borderRadius: '16px', border: 'none', boxShadow: '0 10px 40px rgba(0,0,0,0.2)' }}
-                  itemStyle={{ color: '#FFE815', fontWeight: 600 }}
-                  labelStyle={{ color: '#888' }}
-                  cursor={{ stroke: '#FFE815', strokeWidth: 2, strokeDasharray: '4 4' }}
-                />
-                <Area type="monotone" dataKey="amount" stroke="#FACC15" strokeWidth={4} fillOpacity={1} fill="url(#colorAmount)" activeDot={{ r: 8, fill: '#1A1A1A', stroke: "#FFE815", strokeWidth: 2 }} />
-              </AreaChart>
-            </ResponsiveContainer>
-          )}
-        </div>
       </div>
 
       {/* 商品销量排行和订单来源分布 */}

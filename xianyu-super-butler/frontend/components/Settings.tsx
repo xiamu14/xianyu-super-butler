@@ -103,7 +103,7 @@ const Settings: React.FC = () => {
   if (!settings) return <div className="p-8 text-center text-gray-400">加载配置中...</div>;
 
   return (
-    <div className="max-w-6xl mx-auto space-y-8 animate-fade-in pb-24">
+    <div className="max-w-[1600px] mx-auto space-y-8 animate-fade-in pb-24">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-4">
@@ -124,9 +124,7 @@ const Settings: React.FC = () => {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* Left Column */}
-        <div className="space-y-8">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
           {/* Admin Account */}
           <section className="space-y-4">
             <h3 className="text-lg font-extrabold text-gray-800 flex items-center gap-2">
@@ -439,10 +437,6 @@ const Settings: React.FC = () => {
               </div>
             </div>
           </section>
-        </div>
-
-        {/* Right Column */}
-        <div className="space-y-8">
           {/* SMTP Settings */}
           <section className="space-y-4">
             <h3 className="text-lg font-extrabold text-gray-800 flex items-center gap-2">
@@ -522,7 +516,6 @@ const Settings: React.FC = () => {
               </div>
             </div>
           </section>
-        </div>
       </div>
 
       {/* Save Button */}

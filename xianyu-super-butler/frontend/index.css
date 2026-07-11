@@ -30,6 +30,17 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+.sidebar-tab {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sidebar-tab:focus,
+.sidebar-tab:focus-visible,
+.sidebar-tab:active {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
 /* 闲鱼风格卡片 */
 .ios-card {
   background: #FFFFFF;
